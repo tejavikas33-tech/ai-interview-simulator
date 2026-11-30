@@ -1,4 +1,5 @@
-const API_BASE = '/api';
+const rawBase = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const API_BASE = rawBase ? `${rawBase}/api` : '/api';
 
 function getAuthHeaders() {
   const token = localStorage.getItem('preppulse_token');
@@ -52,11 +53,19 @@ export const api = {
   getMe: () => request('/auth/me'),
 
   // Interviews
+  getInterviews: () => request('/interviews'),
   setupInterview: (payload) => request('/interviews/setup', {
     method: 'POST',
     body: JSON.stringify(payload)
   }),
   getInterview: (id) => request(`/interviews/${id}`),
+  updateInterview: (id, payload) => request(`/interviews/${id}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  }),
+  deleteInterview: (id) => request(`/interviews/${id}`, {
+    method: 'DELETE'
+  }),
   saveAnswer: (interviewId, payload) => request(`/interviews/${interviewId}/answer`, {
     method: 'PUT',
     body: JSON.stringify(payload)

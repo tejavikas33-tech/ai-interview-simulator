@@ -13,7 +13,8 @@ import {
   Clock,
   Layers,
   Save,
-  Bot
+  Bot,
+  X
 } from 'lucide-react';
 import Timer from '../components/Timer';
 import CodeEditor from '../components/CodeEditor';
@@ -125,14 +126,44 @@ export default function InterviewRoomPage({ interviewId, onFinishEvaluation, onE
     setShowHint(false);
   };
 
+  // Flush ALL edited answers to the server before evaluation
+  const saveAllAnswers = async () => {
+    const toSave = questions.filter(q => {
+      const a = answers[q.id];
+      return a && (a.answer || '').trim().length > 0 && a.answer !== (q.user_answer || '');
+    });
+    if (toSave.length === 0) return;
+    const results = await Promise.allSettled(
+      toSave.map(q =>
+        api.saveAnswer(interviewId, {
+          questionId: q.id,
+          answer: answers[q.id].answer,
+          codeLanguage: answers[q.id].codeLanguage || 'javascript',
+          timeSpentSeconds: elapsedSeconds
+        })
+      )
+    );
+    const failed = results.filter(r => r.status === 'rejected');
+    if (failed.length > 0) {
+      throw new Error(`Failed to save ${failed.length} answer(s). Please try again.`);
+    }
+  };
+
   // Submit interview to Gemini for comprehensive evaluation
   const handleConfirmSubmit = async () => {
+    if (submitting) return;
     setConfirmModalOpen(false);
     setSubmitting(true);
     setError(null);
 
-    // Save final state of current question
-    await saveCurrentAnswer();
+    // Flush ALL edited answers — stop if any save fails
+    try {
+      await saveAllAnswers();
+    } catch (saveErr) {
+      setError(saveErr.message || 'Failed to save answers. Please try again.');
+      setSubmitting(false);
+      return;
+    }
 
     // Cycle through animation phases
     const t1 = setTimeout(() => setEvalPhase(1), 1500);
@@ -186,8 +217,12 @@ export default function InterviewRoomPage({ interviewId, onFinishEvaluation, onE
     );
   }
 
-  // Calculate answer completion count
-  const answeredCount = questions.filter(q => (answers[q.id]?.answer || '').trim().length > 0).length;
+  // Calculate answer completion count (exclude untouched starter_code)
+  const answeredCount = questions.filter((q) => {
+    const ans = (answers[q.id]?.answer || '').trim();
+    const starter = (q.starter_code || '').trim();
+    return ans.length > 0 && ans !== starter;
+  }).length;
   const progressPercent = Math.round((answeredCount / (questions.length || 1)) * 100);
 
   const isCodingQuestion = currentQ?.question_type === 'coding';
@@ -195,6 +230,21 @@ export default function InterviewRoomPage({ interviewId, onFinishEvaluation, onE
 
   return (
     <div className="min-h-[calc(100vh-4rem)] flex flex-col bg-slate-950">
+
+      {/* In-room error banner (save/eval errors after interview loads) */}
+      {error && interview && (
+        <div className="mx-4 sm:mx-6 mt-4 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+          <span className="flex-1">{error}</span>
+          <button
+            onClick={() => setError(null)}
+            className="ml-auto text-rose-400 hover:text-rose-200"
+            aria-label="Dismiss error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       
       {/* Top Header Bar */}
       <div className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md px-4 sm:px-6 py-3 sticky top-16 z-40">
@@ -273,7 +323,11 @@ export default function InterviewRoomPage({ interviewId, onFinishEvaluation, onE
             <div className="space-y-2">
               {questions.map((q, idx) => {
                 const isCurrent = idx === currentIndex;
-                const isAnswered = (answers[q.id]?.answer || '').trim().length > 0;
+                const isAnswered = (() => {
+                  const ans = (answers[q.id]?.answer || '').trim();
+                  const starter = (q.starter_code || '').trim();
+                  return ans.length > 0 && ans !== starter;
+                })();
 
                 return (
                   <button
@@ -510,8 +564,9 @@ export default function InterviewRoomPage({ interviewId, onFinishEvaluation, onE
               </button>
               <button
                 type="button"
+                disabled={submitting}
                 onClick={handleConfirmSubmit}
-                className="px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-xs font-bold text-white shadow-lg shadow-brand-600/30 flex items-center gap-1.5"
+                className="px-5 py-2 rounded-xl bg-brand-600 hover:bg-brand-500 text-xs font-bold text-white shadow-lg shadow-brand-600/30 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span>Yes, Submit & Evaluate</span>
                 <Send className="w-3.5 h-3.5" />

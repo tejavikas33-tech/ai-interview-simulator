@@ -1,66 +1,15 @@
-import crypto from 'crypto';
-import { supabase } from './supabase.js';
+import mongoose from 'mongoose';
+import Interview, { serializeQuestion } from './models/Interview.js';
 
-// ====================================================================
-// PROFILES & AUTH DATABASE OPERATIONS
-// ====================================================================
+const VALID_QUESTION_TYPES = new Set(['technical', 'coding', 'hr']);
 
-export async function findUserByEmail(email) {
-  const normalizedEmail = email.trim().toLowerCase();
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('email', normalizedEmail)
-    .maybeSingle();
-
-  if (error) {
-    console.warn('[Supabase] Error finding profile by email:', error.message);
-    return null;
-  }
-  return data;
-}
-
-export async function findUserById(id) {
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('id, auth_user_id, email, full_name, avatar_url, created_at, updated_at')
-    .eq('id', id)
-    .maybeSingle();
-
-  if (error) {
-    console.warn('[Supabase] Error finding profile by ID:', error.message);
-    return null;
-  }
-  return data;
-}
-
-export async function createProfile({ id, authUserId, email, fullName }) {
-  const normalizedEmail = email.trim().toLowerCase();
-  const now = new Date().toISOString();
-
-  const { data, error } = await supabase
-    .from('profiles')
-    .upsert({
-      id: id || authUserId || crypto.randomUUID(),
-      auth_user_id: authUserId || id,
-      email: normalizedEmail,
-      full_name: fullName,
-      created_at: now,
-      updated_at: now
-    }, { onConflict: 'email' })
-    .select()
-    .single();
-
-  if (error) {
-    console.error('[Supabase] Profile creation failed:', error.message);
-    throw new Error(error.message);
-  }
-
-  return data;
+function normalizeQuestionType(rawType, category) {
+  const candidate = String(rawType || (category === 'mixed' ? 'technical' : category)).toLowerCase();
+  return VALID_QUESTION_TYPES.has(candidate) ? candidate : 'technical';
 }
 
 // ====================================================================
-// INTERVIEW OPERATIONS (public.interviews & public.interview_questions)
+// INTERVIEW OPERATIONS (MongoDB via Mongoose Interview Model)
 // ====================================================================
 
 export async function createInterview({
@@ -73,124 +22,148 @@ export async function createInterview({
   durationMinutes,
   questions
 }) {
-  const interviewId = crypto.randomUUID();
-  const now = new Date().toISOString();
-
-  // 1. Insert interview record
-  const newInterview = {
-    id: interviewId,
-    user_id: userId,
-    role_title: roleTitle,
-    category,
-    difficulty,
-    topics: Array.isArray(topics) ? topics : [],
-    question_count: questionCount,
-    duration_minutes: durationMinutes,
-    time_spent_seconds: 0,
-    status: 'in_progress',
-    overall_score: null,
-    hiring_verdict: null,
-    evaluation_summary: {},
-    created_at: now,
-    completed_at: null
-  };
-
-  const { data: interviewData, error: intError } = await supabase
-    .from('interviews')
-    .insert(newInterview)
-    .select()
-    .single();
-
-  if (intError) {
-    console.error('[Supabase] Interview insert failed:', intError.message);
-    throw new Error(`Failed to create interview in Supabase: ${intError.message}`);
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
+    throw new Error('Invalid user ID');
   }
 
-  // 2. Prepare questions
-  const preparedQuestions = questions.map((q, idx) => ({
-    id: crypto.randomUUID(),
-    interview_id: interviewId,
-    order_index: idx + 1,
-    question_type: q.questionType || (category === 'mixed' ? 'technical' : category),
-    question_text: q.questionText,
+  const preparedQuestions = (questions || []).map((q, idx) => ({
+    orderIndex: idx + 1,
+    questionType: normalizeQuestionType(q.questionType, category),
+    questionText: q.questionText,
     hints: q.hints || '',
-    expected_criteria: Array.isArray(q.expectedCriteria) ? q.expectedCriteria : [],
-    starter_code: q.starterCode || '',
-    user_answer: '',
-    user_code_language: q.starterCode ? 'javascript' : '',
+    expectedCriteria: Array.isArray(q.expectedCriteria) ? q.expectedCriteria : [],
+    starterCode: q.starterCode || '',
+    userAnswer: '',
+    userCodeLanguage: q.starterCode ? 'javascript' : '',
     score: null,
     feedback: null,
     strengths: null,
     weaknesses: null,
-    model_answer: q.modelAnswer || '',
-    evaluated_at: null,
-    created_at: now
+    modelAnswer: q.modelAnswer || '',
+    evaluatedAt: null
   }));
 
-  const { data: questionsData, error: qError } = await supabase
-    .from('interview_questions')
-    .insert(preparedQuestions)
-    .select();
+  const created = await Interview.create({
+    userId,
+    roleTitle,
+    category,
+    difficulty,
+    topics: Array.isArray(topics) ? topics : [],
+    questionCount,
+    durationMinutes,
+    timeSpentSeconds: 0,
+    status: 'in_progress',
+    overallScore: null,
+    hiringVerdict: null,
+    evaluationSummary: {},
+    questions: preparedQuestions,
+    completedAt: null
+  });
 
-  if (qError) {
-    console.error('[Supabase] Questions insert failed:', qError.message);
-    throw new Error(`Failed to insert questions into Supabase: ${qError.message}`);
+  return created.toApiObject({ includeQuestions: true });
+}
+
+async function findInterviewWithOwnership(interviewId, userId) {
+  if (!mongoose.Types.ObjectId.isValid(interviewId)) {
+    return { errorStatus: 400, error: 'Invalid interview ID format', doc: null };
+  }
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
+    return { errorStatus: 401, error: 'Invalid user session', doc: null };
   }
 
-  return {
-    ...interviewData,
-    questions: questionsData.sort((a, b) => a.order_index - b.order_index)
-  };
+  const doc = await Interview.findById(interviewId);
+  if (!doc) {
+    return { errorStatus: 404, error: 'Interview session not found', doc: null };
+  }
+  if (doc.userId.toString() !== String(userId)) {
+    return { errorStatus: 403, error: 'Access denied. You do not own this interview.', doc: null };
+  }
+
+  return { errorStatus: null, error: null, doc };
+}
+
+export async function getOwnedInterview(interviewId, userId) {
+  const { errorStatus, error, doc } = await findInterviewWithOwnership(interviewId, userId);
+  if (errorStatus) {
+    return { errorStatus, error, interview: null };
+  }
+  return { errorStatus: null, error: null, interview: doc.toApiObject({ includeQuestions: true }) };
 }
 
 export async function getInterviewById(interviewId, userId) {
-  const { data: interview, error: intError } = await supabase
-    .from('interviews')
-    .select('*')
-    .eq('id', interviewId)
-    .eq('user_id', userId)
-    .maybeSingle();
+  const { interview } = await getOwnedInterview(interviewId, userId);
+  return interview;
+}
 
-  if (intError || !interview) {
-    if (intError) console.warn('[Supabase] getInterviewById error:', intError.message);
+export async function updateInterviewById(interviewId, userId, updates) {
+  const { errorStatus, error, doc } = await findInterviewWithOwnership(interviewId, userId);
+  if (errorStatus) {
+    return { errorStatus, error, interview: null };
+  }
+
+  const allowedFields = [
+    'roleTitle',
+    'category',
+    'difficulty',
+    'topics',
+    'durationMinutes',
+    'timeSpentSeconds',
+    'status'
+  ];
+
+  for (const field of allowedFields) {
+    if (updates[field] !== undefined) {
+      doc[field] = updates[field];
+    }
+  }
+
+  if (updates.status === 'completed' && !doc.completedAt) {
+    doc.completedAt = new Date();
+  } else if (updates.status === 'in_progress') {
+    doc.completedAt = null;
+  }
+
+  await doc.save();
+  return { errorStatus: null, error: null, interview: doc.toApiObject({ includeQuestions: true }) };
+}
+
+export async function deleteInterviewById(interviewId, userId) {
+  const { errorStatus, error, doc } = await findInterviewWithOwnership(interviewId, userId);
+  if (errorStatus) {
+    return { errorStatus, error, deletedId: null };
+  }
+
+  await Interview.deleteOne({ _id: doc._id, userId });
+  return { errorStatus: null, error: null, deletedId: doc._id.toString() };
+}
+
+export async function updateQuestionAnswer({ questionId, interviewId, userId, answer, codeLanguage }) {
+  if (!mongoose.Types.ObjectId.isValid(interviewId) || !mongoose.Types.ObjectId.isValid(questionId)) {
     return null;
   }
 
-  const { data: questions, error: qError } = await supabase
-    .from('interview_questions')
-    .select('*')
-    .eq('interview_id', interviewId)
-    .order('order_index', { ascending: true });
-
-  if (qError) {
-    console.warn('[Supabase] Fetch interview questions error:', qError.message);
+  const query = { _id: interviewId, 'questions._id': questionId };
+  if (userId && mongoose.Types.ObjectId.isValid(userId)) {
+    query.userId = userId;
   }
 
-  return {
-    ...interview,
-    questions: questions || []
+  const updateSet = {
+    'questions.$.userAnswer': answer
   };
-}
-
-export async function updateQuestionAnswer({ questionId, interviewId, answer, codeLanguage }) {
-  const updatePayload = {
-    user_answer: answer
-  };
-  if (codeLanguage) updatePayload.user_code_language = codeLanguage;
-
-  const { data, error } = await supabase
-    .from('interview_questions')
-    .update(updatePayload)
-    .eq('id', questionId)
-    .select()
-    .single();
-
-  if (error) {
-    console.error('[Supabase] updateQuestionAnswer error:', error.message);
-    throw new Error(error.message);
+  if (codeLanguage) {
+    updateSet['questions.$.userCodeLanguage'] = codeLanguage;
   }
 
-  return data;
+  const updatedInterview = await Interview.findOneAndUpdate(
+    query,
+    { $set: updateSet },
+    { returnDocument: 'after' }
+  );
+
+  if (!updatedInterview) return null;
+
+  const updatedQuestion = updatedInterview.questions.id(questionId);
+  return updatedQuestion ? serializeQuestion(updatedQuestion, updatedInterview._id) : null;
 }
 
 export async function saveInterviewEvaluation({
@@ -201,104 +174,99 @@ export async function saveInterviewEvaluation({
   questionEvaluations = [],
   timeSpentSeconds = 0
 }) {
-  const completedAt = new Date().toISOString();
-
-  // 1. Update interview overall score & evaluation summary
-  const { error: intError } = await supabase
-    .from('interviews')
-    .update({
-      status: 'completed',
-      overall_score: overallScore,
-      hiring_verdict: hiringVerdict,
-      evaluation_summary: evaluationSummary,
-      time_spent_seconds: timeSpentSeconds,
-      completed_at: completedAt
-    })
-    .eq('id', interviewId);
-
-  if (intError) {
-    console.error('[Supabase] Save interview evaluation error:', intError.message);
-    throw new Error(intError.message);
+  if (!mongoose.Types.ObjectId.isValid(interviewId)) {
+    throw new Error('Invalid interview ID');
   }
 
-  // 2. Update each question's evaluation
+  const interview = await Interview.findById(interviewId);
+  if (!interview) {
+    throw new Error('Interview session not found');
+  }
+
+  const completedAt = new Date();
+  interview.status = 'completed';
+  interview.overallScore = overallScore;
+  interview.hiringVerdict = hiringVerdict;
+  interview.evaluationSummary = evaluationSummary || {};
+  interview.timeSpentSeconds = timeSpentSeconds;
+  interview.completedAt = completedAt;
+
   for (const qEval of questionEvaluations) {
-    const updateFields = {
-      score: qEval.score,
-      feedback: qEval.feedback,
-      strengths: qEval.strengths,
-      weaknesses: qEval.weaknesses,
-      evaluated_at: completedAt
-    };
-    if (qEval.modelAnswer) {
-      updateFields.model_answer = qEval.modelAnswer;
-    }
+    const qDoc =
+      (qEval.questionId && mongoose.Types.ObjectId.isValid(qEval.questionId)
+        ? interview.questions.id(qEval.questionId)
+        : null) ||
+      interview.questions.find((q) => q.orderIndex === qEval.orderIndex);
 
-    const { error: qError } = await supabase
-      .from('interview_questions')
-      .update(updateFields)
-      .eq('id', qEval.questionId);
-
-    if (qError) {
-      console.warn(`[Supabase] Question evaluation update failed for ID ${qEval.questionId}:`, qError.message);
+    if (qDoc) {
+      qDoc.score = qEval.score;
+      qDoc.feedback = qEval.feedback;
+      qDoc.strengths = qEval.strengths;
+      qDoc.weaknesses = qEval.weaknesses;
+      qDoc.evaluatedAt = completedAt;
+      if (qEval.modelAnswer) {
+        qDoc.modelAnswer = qEval.modelAnswer;
+      }
     }
   }
 
+  await interview.save();
   return true;
 }
 
 export async function getUserInterviews(userId) {
-  const { data, error } = await supabase
-    .from('interviews')
-    .select('*')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
-
-  if (error) {
-    console.error('[Supabase] getUserInterviews error:', error.message);
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
     return [];
   }
 
-  return data || [];
+  const interviews = await Interview.find({ userId })
+    .select('-questions')
+    .sort({ createdAt: -1 });
+
+  return interviews.map((doc) => doc.toApiObject({ includeQuestions: false }));
 }
 
 export async function getUserAnalytics(userId) {
   const interviews = await getUserInterviews(userId);
-  const completed = interviews.filter(i => i.status === 'completed' && typeof i.overall_score === 'number');
+  const completed = interviews.filter(
+    (i) => i.status === 'completed' && typeof i.overall_score === 'number'
+  );
 
   const totalInterviews = interviews.length;
   const completedCount = completed.length;
 
-  const averageScore = completedCount > 0
-    ? Math.round(completed.reduce((acc, curr) => acc + (curr.overall_score || 0), 0) / completedCount)
-    : 0;
+  const averageScore =
+    completedCount > 0
+      ? Math.round(completed.reduce((acc, curr) => acc + (curr.overall_score || 0), 0) / completedCount)
+      : 0;
 
-  // Role stats
   const roleBreakdown = {};
-  completed.forEach(i => {
+  completed.forEach((i) => {
     roleBreakdown[i.role_title] = (roleBreakdown[i.role_title] || 0) + 1;
   });
 
-  // Aggregate weaknesses and strengths across recent interviews
   const recentWeakAreas = [];
   const recentStrengths = [];
 
-  completed.slice(0, 5).forEach(i => {
-    if (i.evaluation_summary?.weak_areas) {
-      recentWeakAreas.push(...i.evaluation_summary.weak_areas);
+  completed.slice(0, 5).forEach((i) => {
+    const weakList = i.evaluation_summary?.weakAreas || i.evaluation_summary?.weak_areas;
+    if (Array.isArray(weakList)) {
+      recentWeakAreas.push(...weakList);
     }
-    if (i.evaluation_summary?.strengths) {
+    if (Array.isArray(i.evaluation_summary?.strengths)) {
       recentStrengths.push(...i.evaluation_summary.strengths);
     }
   });
 
-  // History timeline for chart
   const scoreHistory = completed
     .slice(0, 8)
     .reverse()
-    .map(i => ({
+    .map((i) => ({
       id: i.id,
-      date: new Date(i.completed_at || i.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+      date: new Date(i.completed_at || i.created_at).toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric'
+      }),
       score: i.overall_score,
       role: i.role_title,
       category: i.category

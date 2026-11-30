@@ -1,4 +1,3 @@
-@"
 .env
 .env.*
 !.env.example
@@ -13,4 +12,3 @@ server/data/local_db.json
 .vscode/
 .idea/
 .DS_Store
-"@ | Set-Content -Path .gitignore

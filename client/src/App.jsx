@@ -5,6 +5,7 @@ import LandingPage from './pages/LandingPage';
 import AuthPage from './pages/AuthPage';
 import DashboardPage from './pages/DashboardPage';
 import InterviewSetupPage from './pages/InterviewSetupPage';
+import InterviewDetailsPage from './pages/InterviewDetailsPage';
 import InterviewRoomPage from './pages/InterviewRoomPage';
 import ResultsPage from './pages/ResultsPage';
 
@@ -57,6 +58,11 @@ function AppContent() {
     setCurrentView('results');
   };
 
+  const handleViewDetails = (id) => {
+    setActiveInterviewId(id);
+    setCurrentView('details');
+  };
+
   const handleDemoFromLanding = async () => {
     try {
       await demoLogin();
@@ -96,6 +102,7 @@ function AppContent() {
               onStartNew={() => setCurrentView('setup')}
               onViewResults={handleViewResults}
               onResumeInterview={handleResumeInterview}
+              onViewDetails={handleViewDetails}
             />
           ) : (
             <AuthPage onSuccess={handleAuthSuccess} />
@@ -113,20 +120,41 @@ function AppContent() {
           )
         )}
 
+        {currentView === 'details' && activeInterviewId && (
+          user ? (
+            <InterviewDetailsPage
+              interviewId={activeInterviewId}
+              onBackDashboard={() => setCurrentView('dashboard')}
+              onResumeInterview={handleResumeInterview}
+              onViewResults={handleViewResults}
+            />
+          ) : (
+            <AuthPage onSuccess={handleAuthSuccess} />
+          )
+        )}
+
         {currentView === 'room' && activeInterviewId && (
-          <InterviewRoomPage
-            interviewId={activeInterviewId}
-            onFinishEvaluation={handleFinishEvaluation}
-            onExit={() => setCurrentView('dashboard')}
-          />
+          user ? (
+            <InterviewRoomPage
+              interviewId={activeInterviewId}
+              onFinishEvaluation={handleFinishEvaluation}
+              onExit={() => setCurrentView('dashboard')}
+            />
+          ) : (
+            <AuthPage onSuccess={handleAuthSuccess} />
+          )
         )}
 
         {currentView === 'results' && activeInterviewId && (
-          <ResultsPage
-            interviewId={activeInterviewId}
-            onRetake={() => setCurrentView('setup')}
-            onBackDashboard={() => setCurrentView('dashboard')}
-          />
+          user ? (
+            <ResultsPage
+              interviewId={activeInterviewId}
+              onRetake={() => setCurrentView('setup')}
+              onBackDashboard={() => setCurrentView('dashboard')}
+            />
+          ) : (
+            <AuthPage onSuccess={handleAuthSuccess} />
+          )
         )}
       </main>
 
@@ -139,7 +167,7 @@ function AppContent() {
             <span>AI-Driven Technical, Coding & HR Interview Simulator</span>
           </div>
           <div className="flex items-center gap-4 text-[11px] text-slate-600">
-            <span>Powered by Gemini 2.5 & Supabase</span>
+            <span>Powered by Gemini 2.5 & MongoDB Atlas</span>
             <span>•</span>
             <span>Zod Validation</span>
             <span>•</span>

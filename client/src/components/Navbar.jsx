@@ -19,7 +19,7 @@ export default function Navbar({ currentView, setCurrentView }) {
   const [statusOpen, setStatusOpen] = useState(false);
 
   const geminiActive = systemStatus?.geminiAi?.configured;
-  const supabaseActive = systemStatus?.supabasePostgreSQL?.connected;
+  const mongoActive = systemStatus?.mongoDB?.connected;
 
   return (
     <header className="sticky top-0 z-50 glass-panel border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md">
@@ -122,20 +122,20 @@ export default function Navbar({ currentView, setCurrentView }) {
                     </div>
                   </div>
 
-                  {/* Supabase Status */}
+                  {/* MongoDB Atlas Status */}
                   <div className="flex items-start gap-2.5 p-2 rounded-lg bg-slate-950/60 border border-slate-800/80">
-                    <Database className={`w-4 h-4 mt-0.5 ${supabaseActive ? 'text-emerald-400' : 'text-blue-400'}`} />
+                    <Database className={`w-4 h-4 mt-0.5 ${mongoActive ? 'text-emerald-400' : 'text-amber-400'}`} />
                     <div className="text-xs">
                       <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-                        Supabase PostgreSQL
-                        {supabaseActive ? (
+                        MongoDB Atlas
+                        {mongoActive ? (
                           <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/20">Connected</span>
                         ) : (
-                          <span className="text-[10px] text-blue-400 bg-blue-500/10 px-1.5 py-0.2 rounded border border-blue-500/20">Local DB</span>
+                          <span className="text-[10px] text-amber-400 bg-amber-500/10 px-1.5 py-0.2 rounded border border-amber-500/20">Disconnected</span>
                         )}
                       </div>
                       <p className="text-slate-400 text-[11px] mt-0.5">
-                        {supabaseActive ? 'PostgreSQL schema synced with RLS.' : 'Persistent DB active. Paste schema.sql to Supabase & set .env.'}
+                        {mongoActive ? 'MongoDB Atlas connected via Mongoose.' : 'Check MONGODB_URI in server/.env.'}
                       </p>
                     </div>
                   </div>
